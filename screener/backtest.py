@@ -9,7 +9,8 @@ Two sources, kept apart on the dashboard:
 Each flag is scored from the close on the flag date to the latest close, against the index ETF
 for the stock's size: Nifty 100 (largest 100 by market cap), Midcap 150 (next 150), Smallcap 250
 (the rest, and stocks without statements). NSE prices are not adjusted for splits and bonuses,
-so those are detected from NSE's own adjusted previous close and applied to the entry price.
+so splits and bonuses come from Yahoo Finance's records (screener/splits.py); an overnight gap
+beyond the price band is used only where Yahoo has nothing (demergers, stocks Yahoo lacks).
 Dividends are not added back (price return).
 """
 import json
@@ -17,7 +18,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import screens_technical
+from . import screens_technical, splits
 from .tech import History, rs_ranks
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -119,12 +120,47 @@ def update_adjustments(H):
     return adj
 
 
+def merge_events(adj, yahoo):
+    """Price factors per symbol and date. Yahoo's records win; a gap event is kept only where Yahoo
+    has no event within a week of it and the gap is too large to be a real move (< 0.6 or > 1.6)."""
+    out = {}
+    for s in set(adj) | set(yahoo):
+        y = yahoo.get(s) or {}
+        ev = {d: 1 / r for d, r in (y.get("ev") or {}).items()} if y.get("ok") else {}
+        for d, r in (adj.get(s) or {}).items():
+            if not y.get("ok"):
+                ev[d] = r
+                continue
+            near = any(abs((date_(d) - date_(e)).days) <= 7 for e in ev)
+            if not near and (r < 0.6 or r > 1.6):
+                ev[d] = r
+        if ev:
+            out[s] = ev
+    return out
+
+
+def date_(s):
+    from datetime import date
+    return date.fromisoformat(s)
+
+
 def factor(adj, sym, d0, d1):
     f = 1.0
     for d, r in (adj.get(sym) or {}).items():
         if d0 < d <= d1:
             f *= r
     return f
+
+
+def note(adj, sym, d0, d1):
+    """Short text for the adjustments between two dates, e.g. '1:1 bonus or 2-for-1 split, 3 Jun'."""
+    parts = []
+    for d, r in sorted((adj.get(sym) or {}).items()):
+        if d0 < d <= d1:
+            n = 1 / r
+            k = f"shares ×{n:g}" if n >= 1 else f"consolidated {1 / n:g}:1"
+            parts.append(f"{k} on {date_(d).strftime('%-d %b')}")
+    return "; ".join(parts)
 
 
 def _entry(H, sym, d, src, screen, bk):
@@ -204,7 +240,8 @@ def harvest(H, log, bk, stocks_out, recipes, match, latest):
 
 
 def score(H, log, adj, names):
-    """Flag rows for the dashboard: [screen, symbol, date, src, entry, latest, ret%, bench, bench ret%, days]."""
+    """Flag rows for the dashboard: [screen, symbol, date, src, price on flag date (as traded), latest,
+    ret% (split/bonus adjusted), bench, bench ret%, days, adjustment note]."""
     rows, latest = [], H.dates[-1]
     bench_last = {k: last_close(H, H.idx[v[0]])[0] if v[0] in H.idx else None for k, v in BENCH.items()}
     syms = set()
@@ -217,13 +254,14 @@ def score(H, log, adj, names):
             continue
         p0 = e["p"] * factor(adj, e["y"], e["d"], ld)
         ret = (lc / p0 - 1) * 100
+        adj_note = note(adj, e["y"], e["d"], ld)
         bret = None
         bsym = BENCH[e["k"]][0]
         if e.get("bp") and bench_last[e["k"]]:
             bret = (bench_last[e["k"]] / (e["bp"] * factor(adj, bsym, e["d"], latest)) - 1) * 100
         days = H.dates.index(ld) - H.dates.index(e["d"]) if e["d"] in H.dates else None
-        rows.append([e["s"], e["y"], e["d"], e["src"][0], round(p0, 2), round(lc, 2), round(ret, 2), e["k"][0],
-                     None if bret is None else round(bret, 2), days])
+        rows.append([e["s"], e["y"], e["d"], e["src"][0], round(e["p"], 2), round(lc, 2), round(ret, 2), e["k"][0],
+                     None if bret is None else round(bret, 2), days, adj_note])
         syms.add(e["y"])
     return rows, {s: names.get(s, s) for s in syms}
 
@@ -233,10 +271,14 @@ def update(H, ctx, stocks_out, recipes, match, names, screens_out, out_log):
     log.setdefault("live", [])
     log.setdefault("replay", [])
     bk = buckets(ctx.get("fm") or {})
-    adj = update_adjustments(H)
+    gaps = update_adjustments(H)
     steps = replay(H, log, bk, out_log)
     new = harvest(H, log, bk, stocks_out, recipes, match, H.dates[-1])
     _save(LOG, log)
+    syms = sorted({e["y"] for e in log["live"] + log["replay"]} | {v[0] for v in BENCH.values()})
+    gap_dates = {s: max(ev) for s, ev in gaps.items()}
+    yahoo = splits.refresh(syms, gap_dates, out_log)
+    adj = merge_events(gaps, yahoo)
     rows, nm = score(H, log, adj, names)
     titles = {s["id"]: {"title": s["title"], "group": s["group"]} for s in screens_out}
     for rc in recipes:
@@ -246,5 +288,7 @@ def update(H, ctx, stocks_out, recipes, match, names, screens_out, out_log):
     return {"asof": H.dates[-1], "replay_from": H.dates[START] if H.T > START else None,
             "live_from": min((e["d"] for e in log["live"]), default=None),
             "bench": {k[0]: v[1] for k, v in BENCH.items()}, "screens": titles,
-            "cols": ["screen", "symbol", "date", "src", "entry", "last", "ret", "bench", "bench_ret", "days"],
+            "cols": ["screen", "symbol", "date", "src", "entry", "last", "ret", "bench", "bench_ret", "days", "adj"],
+            "first_replay": min((e["d"] for e in log["replay"]), default=None),
+            "splits_checked": sum(1 for s in syms if (yahoo.get(s) or {}).get("ok")), "splits_total": len(syms),
             "rows": rows, "names": nm}
