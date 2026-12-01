@@ -148,6 +148,19 @@ select{font:14px var(--sans);padding:7px 10px;border:1px solid var(--rule-2);bor
 .zero{opacity:.55}
 .panel .fund{display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:8px 12px;font-size:13px}
 .panel .fund div span{display:block;color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.05em}
+/* backtest */
+.bt-head{padding:14px 0 4px;font-size:14px;max-width:880px}
+.bt-head b{font-weight:600}
+.bt-lead{font:500 20px/1.35 var(--serif);margin:4px 0 10px;max-width:880px;text-wrap:pretty}
+#btScore tbody tr.sel{background:var(--accent-soft)}
+#btScore td.sc{font-weight:600}
+#btScore td.sc .in{display:inline-flex;align-items:center;gap:8px}
+.small-n{color:var(--muted);font-weight:400;font-size:12px}
+.bt-sub{font:600 19px/1.2 var(--serif);margin:26px 0 0;padding-bottom:6px;border-bottom:1px solid var(--rule)}
+details.bt-how{border-top:1px solid var(--rule);margin-top:18px;padding:10px 0;font-size:13.5px}
+details.bt-how summary{cursor:pointer;color:var(--muted);font-size:13px}
+details.bt-how ul{margin:8px 0 0;padding-left:18px;max-width:880px}
+details.bt-how li{margin-bottom:4px}
 </style>
 </head>
 <body>
@@ -190,7 +203,33 @@ select{font:14px var(--sans);padding:7px 10px;border:1px solid var(--rule-2);bor
     </div>
   </section>
 
-  <div class="tbl-wrap">
+  <section id="bt" hidden>
+    <div class="bt-head" id="btHead"></div>
+    <div class="bt-lead" id="btLead"></div>
+    <div class="bar">
+      <span class="seg-l">Flags from</span>
+      <div class="seg" role="group" aria-label="Source" id="btSrc">
+        <button data-v="r" aria-pressed="true">Replay of past year</button>
+        <button data-v="l" aria-pressed="false">Live runs</button>
+      </div>
+      <span class="seg-l">Flagged at least</span>
+      <div class="seg" role="group" aria-label="Minimum age" id="btAge">
+        <button data-v="0" aria-pressed="true">any time ago</button>
+        <button data-v="20" aria-pressed="false">1 month ago</button>
+        <button data-v="60" aria-pressed="false">3 months ago</button>
+      </div>
+    </div>
+    <div class="tbl-wrap"><table id="btScore"><thead><tr id="btSHead"></tr></thead><tbody id="btSRows"></tbody></table></div>
+    <h2 class="bt-sub" id="btFTitle"></h2>
+    <div class="bar">
+      <input type="search" id="q3" placeholder="Search company or symbol" aria-label="Search flags">
+      <span class="count" id="count3"></span>
+    </div>
+    <div class="tbl-wrap"><table id="btFlags"><thead><tr id="btFHead"></tr></thead><tbody id="btFRows"></tbody></table></div>
+    <details class="bt-how"><summary>How this is measured</summary><ul id="btHow"></ul></details>
+  </section>
+
+  <div class="tbl-wrap" id="mainTbl">
     <table>
       <thead><tr id="thead"></tr></thead>
       <tbody id="rows"><tr><td class="empty">Loading the latest run…</td></tr></tbody>
@@ -268,6 +307,7 @@ function visible(){
 
 /* ---------- rendering ---------- */
 function render(){
+  if(tab==="backtest")return renderBT();
   const cols=COLS[tab],k=sortK[tab]||(tab==="combined"?"tdate":"score"),dir=sortDir[tab]||-1;
   $("thead").innerHTML=cols.map(c=>{const C=COL[c];const s=C.sort?` data-k="${c}" aria-sort="${c===k?(dir>0?"ascending":"descending"):"none"}"`:"";return`<th${s} class="${C.num?"num":""}">${C.l}${C.sort?`<span class="ar">${c===k?(dir>0?"↑":"↓"):""}</span>`:""}</th>`}).join("");
   let rows=visible();
@@ -285,8 +325,11 @@ function render(){
 
 function buildTabs(){
   const cnt=g=>g==="combined"?D.recipes.reduce((a,r)=>a+r.count,0):new Set(D.stocks.filter(s=>Object.keys(s.hits).some(i=>SC[i]&&SC[i].group===g)).map(s=>s.symbol)).size;
-  $("tabs").innerHTML=D.groups.map(g=>`<button class="tab" role="tab" data-g="${g.id}" aria-selected="${g.id===tab}">${esc(g.title)}<span class="tc">${cnt(g.id)}</span></button>`).join("");
-  const G=D.groups.find(g=>g.id===tab);$("blurb").textContent=G?G.blurb:"";
+  $("tabs").innerHTML=D.groups.map(g=>`<button class="tab" role="tab" data-g="${g.id}" aria-selected="${g.id===tab}">${esc(g.title)}<span class="tc">${cnt(g.id)}</span></button>`).join("")
+    +(D.backtest?`<button class="tab" role="tab" data-g="backtest" aria-selected="${tab==="backtest"}">Backtest<span class="tc">${D.backtest.rows.length}</span></button>`:"");
+  const G=D.groups.find(g=>g.id===tab);$("blurb").textContent=G?G.blurb:tab==="backtest"?"How stocks did after each screen flagged them":"";
+  const isBT=tab==="backtest";$("bt").hidden=!isBT;$("mainTbl").hidden=isBT;
+  if(isBT){$("single").hidden=true;$("combo").hidden=true;return}
   $("single").hidden=tab==="combined";$("combo").hidden=tab!=="combined";
   if(tab==="combined")buildCombo();else buildSingle();
 }
@@ -359,6 +402,78 @@ function openPanel(sym){
 }
 function closePanel(){openSym=null;$("panel").classList.remove("open");$("panel").setAttribute("aria-hidden","true");$("scrim").classList.remove("on");render()}
 
+/* ---------- backtest ---------- */
+let BTR=null;const BT={src:recall("bt:src","r"),age:recall("bt:age",0),sel:null,k:"ex",dir:-1,fk:"date",fdir:-1};
+const BNAME=k=>(D.backtest.bench||{})[k]||k;
+const btTitle=id=>(D.backtest.screens[id]||{}).title||SHORT[id]||(id==="fundamentals"?"Fundamentals (first version)":id);
+const btGroup=id=>{const g=(D.backtest.screens[id]||{}).group||(SC[id]||{}).group||(id.startsWith("recipe:")?"combined":id==="fundamentals"?"fundamental":"");const G=D.groups.find(x=>x.id===g);return G?G.title:"–"};
+const btColor=id=>SC[id]?SC[id].color:id.startsWith("recipe:")?"--accent":"--rule-2";
+const mean=a=>a.length?a.reduce((x,y)=>x+y,0)/a.length:null;
+const median=a=>{if(!a.length)return null;const b=[...a].sort((x,y)=>x-y),m=b.length>>1;return b.length%2?b[m]:(b[m-1]+b[m])/2};
+function btData(){
+  if(!BTR)BTR=D.backtest.rows.map(r=>({screen:r[0],sym:r[1],date:r[2],src:r[3],entry:r[4],last:r[5],ret:r[6],bench:r[7],bret:r[8],days:r[9],ex:r[8]==null?null:r[6]-r[8]}));
+  return BTR.filter(r=>r.src===BT.src&&(r.days||0)>=BT.age);
+}
+function btSummary(rows){
+  const by={};rows.forEach(r=>(by[r.screen]=by[r.screen]||[]).push(r));
+  return Object.entries(by).map(([id,a])=>{const ex=a.filter(r=>r.ex!=null).map(r=>r.ex);
+    return{id,n:a.length,ret:mean(a.map(r=>r.ret)),bret:mean(a.filter(r=>r.bret!=null).map(r=>r.bret)),ex:mean(ex),med:median(ex),beat:ex.length?100*ex.filter(x=>x>0).length/ex.length:null,days:mean(a.filter(r=>r.days!=null).map(r=>r.days))}});
+}
+const SCOLS=[["screen","Screen",0],["group","Section",0],["n","Flags",1],["ret","Avg return %",1],["bret","Index return %",1],["ex","Avg vs index %",1],["med","Median vs index %",1],["beat","Beat index %",1],["days","Avg days held",1]];
+const FCOLS=[["sym","Company",0],["date","Flagged",1],["entry","Entry ₹",1],["last","Latest ₹",1],["ret","Return %",1],["bench","Index",0],["bret","Index %",1],["ex","vs index %",1],["days","Days",1]];
+function th(cols,k,dir,attr){return cols.map(([c,l,num])=>`<th ${attr}="${c}" data-k="${c}" class="${num?"num":""}" aria-sort="${c===k?(dir>0?"ascending":"descending"):"none"}">${l}<span class="ar">${c===k?(dir>0?"↑":"↓"):""}</span></th>`).join("")}
+function srt(a,k,dir){return a.sort((x,y)=>{const p=x[k],q=y[k];if(p==null&&q==null)return 0;if(p==null)return 1;if(q==null)return -1;return(p>q?1:p<q?-1:0)*dir})}
+function renderBT(){
+  const b=D.backtest,rows=btData(),S=btSummary(rows);
+  S.forEach(s=>{s.screen=btTitle(s.id);s.group=btGroup(s.id)});
+  const live=BT.src==="l";
+  $("btHead").innerHTML=`Each flag is scored from the close on the day it was flagged to the latest close (<b>${esc(fdate(b.asof))}</b>), against the index ETF for the stock's size. `+
+    (live?`Live flags are what Screen Desk actually showed on its scheduled runs, from <b>${esc(fdate(b.live_from))}</b>. They cover every section, but are still only days old.`
+         :`Replay reruns the six technical screens, rules unchanged, on each week's data since <b>${esc(fdate(b.replay_from))}</b>, using only what was known that day. Fundamental, event and combined screens can only be tested live.`);
+  const big=S.filter(s=>s.n>=30&&s.ex!=null).sort((x,y)=>y.ex-x.ex);
+  $("btLead").innerHTML=big.length>=2?`Best: <b>${esc(big[0].screen)}</b>, ${pct(big[0].ex)}% vs its index on average (median ${pct(big[0].med)}%, beat it ${fmt(big[0].beat,0)}% of the time). Weakest: <b>${esc(big[big.length-1].screen)}</b>, ${pct(big[big.length-1].ex)}%.`
+    :live?"Too few live flags old enough to judge yet. Check back in a few weeks.":"Not enough flags for this filter.";
+  $("btSHead").innerHTML=th(SCOLS,BT.k,BT.dir,"data-s");
+  srt(S,BT.k,BT.dir);
+  if(!BT.sel||!S.some(s=>s.id===BT.sel))BT.sel=S[0]?S[0].id:null;
+  $("btSRows").innerHTML=S.length?S.map(s=>`<tr data-bt="${esc(s.id)}" class="${s.id===BT.sel?"sel":""}" tabindex="0">
+    <td class="sc" style="--c:var(${btColor(s.id)})"><span class="in"><span class="dot"></span>${esc(s.screen)}${s.n<30?'<span class="small-n">small sample</span>':""}</span></td>
+    <td>${esc(s.group)}</td><td class="num">${s.n}</td><td class="num">${pct(s.ret)}</td><td class="num">${pct(s.bret)}</td>
+    <td class="num"><b>${pct(s.ex)}</b></td><td class="num">${pct(s.med)}</td><td class="num">${fmt(s.beat,0)}</td><td class="num">${fmt(s.days,0)}</td></tr>`).join("")
+    :`<tr><td colspan="${SCOLS.length}" class="empty">No flags match this filter yet.</td></tr>`;
+  renderBTFlags(rows);
+  $("btHow").innerHTML=[
+    "Return = latest close ÷ close on the flag date. Price only: dividends are not added back.",
+    `Index: ${esc(BNAME("l"))} for the 100 largest companies by market cap, ${esc(BNAME("m"))} for the next 150, ${esc(BNAME("s"))} for the rest and for stocks without statements. Measured with the matching NSE ETF (NIF100BEES, MID150BEES, HDFCSML250) over the same dates.`,
+    "Splits, bonuses and consolidations are taken out using the overnight price gap, which NSE's price bands cap at 20% in normal trading. Bonuses of 1:4 and smaller fit inside the band and are not caught, so a few returns read low.",
+    "A screen re-flagging the same stock within 20 sessions counts once. Each flag is held to today, so older flags have longer holding periods: use the age filter to compare like with like.",
+    "Size buckets use today's market cap, and the stock universe is today's NSE list, so delisted stocks are missing. Both flatter results slightly.",
+    "Average vs median: averages are pulled up by a few big winners. The median and the share that beat the index show what a typical flag did."
+  ].map(x=>`<li>${x}</li>`).join("");
+  [["btSrc",BT.src],["btAge",String(BT.age)]].forEach(([id,v])=>$(id).querySelectorAll("button").forEach(b=>b.setAttribute("aria-pressed",b.dataset.v===v)));
+}
+function renderBTFlags(rows){
+  const b=D.backtest,q=$("q3").value.trim().toLowerCase();
+  let F=rows.filter(r=>r.screen===BT.sel).map(r=>({...r,name:b.names[r.sym]||r.sym}));
+  if(q)F=F.filter(r=>r.name.toLowerCase().includes(q)||r.sym.toLowerCase().includes(q));
+  $("btFTitle").textContent=BT.sel?`Stocks flagged by ${btTitle(BT.sel)}`:"";
+  $("count3").textContent=`${F.length} flag${F.length===1?"":"s"}`;
+  $("btFHead").innerHTML=th(FCOLS,BT.fk,BT.fdir,"data-f");
+  srt(F,BT.fk==="sym"?"name":BT.fk,BT.fdir);
+  $("btFRows").innerHTML=F.length?F.slice(0,500).map(r=>`<tr><td class="co"><b>${esc(r.name)}</b><span>${esc(r.sym)}</span></td>
+    <td class="num dt">${fdate(r.date)}</td><td class="num">${fmt(r.entry,2)}</td><td class="num">${fmt(r.last,2)}</td><td class="num">${pct(r.ret)}</td>
+    <td>${esc(BNAME(r.bench))}</td><td class="num">${pct(r.bret)}</td><td class="num"><b>${pct(r.ex)}</b></td><td class="num">${r.days??"–"}</td></tr>`).join("")
+    +(F.length>500?`<tr><td colspan="${FCOLS.length}" class="empty">Showing 500 of ${F.length}. Search to narrow.</td></tr>`:"")
+    :`<tr><td colspan="${FCOLS.length}" class="empty">No flags.</td></tr>`;
+}
+$("btSrc").addEventListener("click",e=>{const b=e.target.closest("button");if(!b)return;BT.src=b.dataset.v;store("bt:src",BT.src);BT.sel=null;renderBT()});
+$("btAge").addEventListener("click",e=>{const b=e.target.closest("button");if(!b)return;BT.age=+b.dataset.v;store("bt:age",BT.age);renderBT()});
+$("btSHead").addEventListener("click",e=>{const t=e.target.closest("th[data-k]");if(!t)return;const k=t.dataset.k;BT.dir=BT.k===k?-BT.dir:(k==="screen"||k==="group"?1:-1);BT.k=k;renderBT()});
+$("btFHead").addEventListener("click",e=>{const t=e.target.closest("th[data-k]");if(!t)return;const k=t.dataset.k;BT.fdir=BT.fk===k?-BT.fdir:(k==="sym"||k==="bench"?1:-1);BT.fk=k;renderBTFlags(btData())});
+$("btSRows").addEventListener("click",e=>{const r=e.target.closest("tr[data-bt]");if(!r)return;BT.sel=r.dataset.bt;renderBT()});
+$("btSRows").addEventListener("keydown",e=>{const r=e.target.closest("tr[data-bt]");if(r&&(e.key==="Enter"||e.key===" ")){e.preventDefault();BT.sel=r.dataset.bt;renderBT()}});
+$("q3").addEventListener("input",()=>renderBTFlags(btData()));
+
 /* ---------- wiring ---------- */
 function setTab(g){tab=g;store("tab",g);if(location.hash!=="#"+g)history.replaceState(null,"","#"+g);buildTabs();render()}
 function setSel(next){sel[tab]=new Set(next);store("sel:"+tab,[...sel[tab]]);buildSingle();render()}
@@ -376,7 +491,7 @@ fetch("data.json?"+Date.now()).then(r=>r.json()).then(d=>{
   });
   d.groups.forEach(g=>{const saved=recall("sel:"+g.id,null);sel[g.id]=new Set((saved||BY[g.id]||[]).filter(i=>SC[i]));mode[g.id]=recall("mode:"+g.id,"any")});
   recipe=recall("recipe",d.recipes[0]&&d.recipes[0].id);
-  const h=location.hash.slice(1);tab=d.groups.some(g=>g.id===h)?h:recall("tab","technical");
+  const h=location.hash.slice(1);const okTab=x=>d.groups.some(g=>g.id===x)||(x==="backtest"&&d.backtest);tab=okTab(h)?h:recall("tab","technical");if(!okTab(tab))tab="technical";
   const st=d.status||{};
   $("status").innerHTML=`<span>Results changed <b>${esc(d.generated)}</b></span><span>Prices <b>${esc(st.prices||"–")}</b></span><span>Filings <b class="${/^0\//.test(st.feeds||"")?"bad":""}">${esc(st.feeds||"–")}</b></span><span>Statements <b>${esc(st.fundamentals||"–")}</b></span>`;
   $("log").textContent=(d.log||[]).join("\n");
@@ -384,7 +499,7 @@ fetch("data.json?"+Date.now()).then(r=>r.json()).then(d=>{
 }).catch(()=>{$("status").textContent="No data yet. The first run publishes it.";$("rows").innerHTML='<tr><td class="empty">Waiting for the first run.</td></tr>'});
 
 $("tabs").addEventListener("click",e=>{const t=e.target.closest(".tab");if(t)setTab(t.dataset.g)});
-window.addEventListener("hashchange",()=>{const h=location.hash.slice(1);if(D&&D.groups.some(g=>g.id===h)&&h!==tab)setTab(h)});
+window.addEventListener("hashchange",()=>{const h=location.hash.slice(1);if(D&&(D.groups.some(g=>g.id===h)||(h==="backtest"&&D.backtest))&&h!==tab)setTab(h)});
 $("strip").addEventListener("click",e=>{const b=e.target.closest(".sum");if(!b)return;const n=new Set(sel[tab]);n.has(b.dataset.id)?n.delete(b.dataset.id):n.add(b.dataset.id);setSel(n)});
 $("ddBtn").addEventListener("click",e=>{e.stopPropagation();const m=$("menu");m.hidden=!m.hidden;$("ddBtn").setAttribute("aria-expanded",!m.hidden)});
 $("menu").addEventListener("click",e=>{e.stopPropagation();const a=e.target.closest("button[data-a]");if(a){setSel(a.dataset.a==="all"?BY[tab]:[]);$("menu").hidden=false}});

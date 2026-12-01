@@ -20,7 +20,7 @@ from pathlib import Path
 import numpy as np
 import requests
 
-from . import nse, screens_combined, screens_fundamental, screens_technical
+from . import backtest, nse, screens_combined, screens_fundamental, screens_technical
 from . import screen_bulk_deals, screen_corporate_actions, screen_narrative
 from .tech import History, rs_ranks
 
@@ -345,8 +345,16 @@ def main():
         telegram("📈 <b>Screen Desk</b>\n\n" + "\n\n".join(lines[:20]) +
                  (f"\n\n+{len(lines) - 20} more on the dashboard" if len(lines) > 20 else ""))
 
+    # ---- backtest: replay technical screens on stored history, log every live flag, score both
+    bt = None
+    if dates:
+        try:
+            bt = backtest.update(H, ctx, stocks_out, recipes, screens_combined.match, stocks, screens_out, log)
+        except Exception as e:                       # the backtest must never stop the screens
+            log.append(f"Backtest failed: {type(e).__name__}: {e}")
+
     payload = {"groups": GROUPS, "screens": screens_out, "recipes": recipes, "spark_dates": spark_dates,
-               "stocks": sorted(stocks_out.values(), key=lambda s: (-s["score"], s["symbol"]))}
+               "stocks": sorted(stocks_out.values(), key=lambda s: (-s["score"], s["symbol"])), "backtest": bt}
     # Only rewrite the dashboard file when the results changed, so the repository does not grow
     # by a full copy every two hours when nothing new happened.
     import hashlib

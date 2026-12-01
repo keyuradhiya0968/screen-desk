@@ -10,6 +10,7 @@ Four sections (tabs on the dashboard):
 | Fundamental | `screener/screens_fundamental.py` | Quality compounder · Growth · Value · Penny (clean) · Turnaround · Dividend payers |
 | Combined | `screener/screens_combined.py` | Recipes pairing one technical and one fundamental screen (Quality breakout, Growth near highs, Value being accumulated, and more); the dashboard also pairs any two by hand |
 | Events | `screen_corporate_actions.py`, `screen_narrative.py`, `screen_bulk_deals.py` | Corporate actions with last day to buy · Narrative / operator pattern · Bulk & block deals |
+| Backtest | `screener/backtest.py` | How flagged stocks did since: technical screens replayed weekly on the stored year of prices, plus every live flag logged in `data/flag_log.json`; scored vs Nifty 100 / Midcap 150 / Smallcap 250 ETFs |
 
 Each screen's rules and thresholds sit at the top of its class.
 

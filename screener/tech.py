@@ -13,12 +13,17 @@ class History:
 
     def __init__(self, price_dir: Path):
         files = sorted(Path(price_dir).glob("*.csv"))
-        self.dates = [p.stem for p in files]
+        self.dates = []
         rows_by_day = []
         syms = {}
+        last_bytes = None
         for p in files:
-            with open(p, newline="") as f:
-                rows = list(csv.DictReader(f))
+            raw = p.read_bytes()
+            if raw == last_bytes:          # a holiday saved as a copy of the session before: not a trading day
+                continue
+            last_bytes = raw
+            rows = list(csv.DictReader(raw.decode("utf-8").splitlines()))
+            self.dates.append(p.stem)
             rows_by_day.append(rows)
             for r in rows:
                 syms.setdefault(r["symbol"], len(syms))

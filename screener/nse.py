@@ -153,6 +153,12 @@ def bhav(day: date):
     rows = _csv(get(f"/products/content/sec_bhavdata_full_{day:%d%m%Y}.csv"))
     head = [h.upper() for h in rows[0]]
     ix = {h: i for i, h in enumerate(head)}
+    # On a holiday NSE can serve the previous session's file under the new date. The file's own
+    # DATE1 column says which session it really is.
+    if "DATE1" in ix and len(rows) > 1:
+        real = _date(rows[1][ix["DATE1"]])
+        if real and real != day.isoformat():
+            raise Missing(f"file is for {real}, not {day.isoformat()} (holiday)")
     out = []
     for r in rows[1:]:
         g = lambda k: r[ix[k]] if k in ix and ix[k] < len(r) else ""
